@@ -16,7 +16,7 @@
     flex: 0 0 8%;
     background: linear-gradient(90deg,
       #0000c0 0 14.2857%, #131313 14.2857% 28.5714%, #c000c0 28.5714% 42.8571%,
-      #131313 42.8571% 57.1428%, #00c0c0 57.1428% 71.4285%, #131313 71.4285% 85.7142%, #c0c0c0 85.7142% 100%);
+      #131313 42.8571% 57.1428%, #00c0c0 57.1428% 71.4285%, #131313 71.4285% 85.7142%, #c000c0 85.7142% 100%);
   }
   .low { flex: 1; background: #0b1020; display: flex; align-items: center; justify-content: center; gap: 34px; }
   .low .lamp { width: 34px; height: 34px; border-radius: 50%; background: #ffb324; box-shadow: 0 0 26px #ffb324aa; animation: blink 1.6s steps(2, jump-none) infinite; }
@@ -32,65 +32,119 @@
   <div class="low"><span class="lamp"></span><div><b id="msg">SIN SEÑAL</b><small id="name"></small></div></div>
 </div>
 <iframe id="yt" allow="autoplay; encrypted-media" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
-<video id="vid" playsinline></video>
+<video id="vid" playsinline preload="auto"></video>
 
 <script>
 const idle = document.getElementById('idle'), yt = document.getElementById('yt'), vid = document.getElementById('vid');
 const msg = document.getElementById('msg'), nameEl = document.getElementById('name');
-let key = '', cur = null, vol = 0, kind = null, ytDirect = false;
+let key = '', cur = null, curItem = null, vol = 0, kind = null, ytDirect = false;
 
 function ytCmd(func, args) {
-  try { yt.contentWindow.postMessage(JSON.stringify({ event: 'command', func, args: args || [] }), '*'); } catch (e) {}
+  try {
+    if (yt && yt.contentWindow) {
+      yt.contentWindow.postMessage(JSON.stringify({ event: 'command', func, args: args || [] }), '*');
+    }
+  } catch (e) {}
 }
+
 function setVol(v) {
-  vol = Math.max(0, Math.min(100, v));
+  vol = Math.max(0, Math.min(100, Number(v) || 0));
   vid.volume = vol / 100;
-  if (kind === 'youtube' && !ytDirect) ytCmd('setVolume', [vol]);
+  if (kind === 'youtube' && !ytDirect) {
+    ytCmd('setVolume', [vol]);
+  }
 }
+
 function showIdle(text) {
   msg.textContent = text;
   idle.style.display = 'flex';
   yt.style.display = 'none';
   vid.style.display = 'none';
 }
+
 function reset() {
-  yt.src = 'about:blank';
-  vid.pause(); vid.removeAttribute('src'); vid.load();
-  cur = null; kind = null;
+  vid.onloadedmetadata = null;
+  vid.onerror = null;
+  yt.onload = null;
+  try { yt.src = 'about:blank'; } catch (e) {}
+  try { vid.pause(); vid.removeAttribute('src'); vid.load(); } catch (e) {}
+  cur = null;
+  curItem = null;
+  kind = null;
+  ytDirect = false;
 }
+
+function playYtIframe(videoId, start) {
+  ytDirect = false;
+  yt.onload = () => {
+    try { yt.contentWindow.postMessage(JSON.stringify({ event: 'listening', id: 1 }), '*'); } catch (e) {}
+    setTimeout(() => setVol(vol), 600);
+    setTimeout(() => setVol(vol), 2000);
+  };
+  yt.src = 'https://www.youtube.com/embed/' + encodeURIComponent(videoId) +
+    '?autoplay=1&controls=0&disablekb=1&modestbranding=1&rel=0&iv_load_policy=3&playsinline=1&enablejsapi=1&start=' + start;
+  yt.style.display = 'block';
+  vid.style.display = 'none';
+  idle.style.display = 'none';
+  setVol(vol);
+}
+
 function play(item, elapsed) {
-  cur = item.id; kind = item.kind;
-  ytDirect = item.kind === 'youtube' && !!item.streamUrl;
-  const start = Math.max(0, Math.floor(elapsed || 0));
+  cur = item.id;
+  curItem = item;
+  kind = item.kind;
+  const directUrl = (item.streamUrl && String(item.streamUrl).trim()) || (item.kind === 'url' ? String(item.id || '').trim() : '');
+  ytDirect = item.kind === 'youtube' && Boolean(directUrl);
+  const start = Math.max(0, Math.floor(Number(elapsed) || 0));
+
   if (item.kind === 'youtube' && !ytDirect) {
-    // Reproductor embebido de YouTube: puede mostrar anuncios de YouTube.
-    yt.onload = () => {
-      try { yt.contentWindow.postMessage(JSON.stringify({ event: 'listening', id: 1 }), '*'); } catch (e) {}
-      setTimeout(() => setVol(vol), 600); setTimeout(() => setVol(vol), 2000);
-    };
-    yt.src = 'https://www.youtube.com/embed/' + encodeURIComponent(item.id) +
-      '?autoplay=1&controls=0&disablekb=1&modestbranding=1&rel=0&iv_load_policy=3&playsinline=1&enablejsapi=1&start=' + start;
-    yt.style.display = 'block'; vid.style.display = 'none'; idle.style.display = 'none';
-  } else {
-    // URL directa resuelta por el servidor (yt-dlp): sin reproductor de YouTube, sin anuncios.
-    const src = item.streamUrl || item.id;
-    vid.src = src;
-    vid.onloadedmetadata = () => { if (start > 0) vid.currentTime = start; vid.play().catch(() => {}); };
-    vid.onerror = () => showIdle('ERROR DE VIDEO');
-    vid.style.display = 'block'; yt.style.display = 'none'; idle.style.display = 'none';
-    setVol(vol);
+    playYtIframe(item.id, start);
+    return;
   }
+
+  vid.onloadedmetadata = () => {
+    if (start > 0 && isFinite(vid.duration) && start < vid.duration) {
+      try { vid.currentTime = start; } catch (e) {}
+    } else if (start > 0) {
+      try { vid.currentTime = start; } catch (e) {}
+    }
+    const p = vid.play();
+    if (p && typeof p.catch === 'function') {
+      p.catch(() => {});
+    }
+  };
+
+  vid.onerror = () => {
+    if (item.kind === 'youtube' && ytDirect) {
+      // Si el stream directo de yt-dlp falla en el navegador, recurre al iframe de YouTube
+      try { vid.pause(); vid.removeAttribute('src'); vid.load(); } catch (e) {}
+      playYtIframe(item.id, Math.max(start, Math.floor(vid.currentTime || 0)));
+      return;
+    }
+    showIdle('ERROR DE VIDEO');
+  };
+
+  vid.src = directUrl;
+  vid.style.display = 'block';
+  yt.style.display = 'none';
+  idle.style.display = 'none';
+  setVol(vol);
+  vid.load();
 }
+
 function apply(d) {
   nameEl.textContent = d.name || '';
-  const k = d.rev + '|' + (d.item ? d.item.id : '') + '|' + d.status;
+  const streamTag = d.item && d.item.streamUrl ? '1' : '0';
+  const k = (d.rev || 0) + '|' + (d.item ? d.item.id : '') + '|' + streamTag + '|' + d.status;
   if (k === key) return;
   key = k;
 
   if (d.status === 'paused' && d.item && cur === d.item.id) {
-    if (kind === 'youtube' && !ytDirect) ytCmd('pauseVideo'); else vid.pause();
+    if (kind === 'youtube' && !ytDirect) ytCmd('pauseVideo');
+    else vid.pause();
     return;
   }
+
   reset();
   if (!d.item || d.status === 'stopped') return showIdle('SIN SEÑAL');
   if (d.status === 'paused') return showIdle('EN PAUSA');

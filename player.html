@@ -31,13 +31,13 @@
   <div class="bars"></div><div class="mid"></div>
   <div class="low"><span class="lamp"></span><div><b id="msg">SIN SEÑAL</b><small id="name"></small></div></div>
 </div>
-<iframe id="yt" allow="autoplay; encrypted-media" allowfullscreen></iframe>
+<iframe id="yt" allow="autoplay; encrypted-media" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
 <video id="vid" playsinline></video>
 
 <script>
 const idle = document.getElementById('idle'), yt = document.getElementById('yt'), vid = document.getElementById('vid');
 const msg = document.getElementById('msg'), nameEl = document.getElementById('name');
-let key = '', cur = null, vol = 0, kind = null;
+let key = '', cur = null, vol = 0, kind = null, ytDirect = false;
 
 function ytCmd(func, args) {
   try { yt.contentWindow.postMessage(JSON.stringify({ event: 'command', func, args: args || [] }), '*'); } catch (e) {}
@@ -45,7 +45,7 @@ function ytCmd(func, args) {
 function setVol(v) {
   vol = Math.max(0, Math.min(100, v));
   vid.volume = vol / 100;
-  ytCmd('setVolume', [vol]);
+  if (kind === 'youtube' && !ytDirect) ytCmd('setVolume', [vol]);
 }
 function showIdle(text) {
   msg.textContent = text;
@@ -60,14 +60,21 @@ function reset() {
 }
 function play(item, elapsed) {
   cur = item.id; kind = item.kind;
+  ytDirect = item.kind === 'youtube' && !!item.streamUrl;
   const start = Math.max(0, Math.floor(elapsed || 0));
-  if (item.kind === 'youtube') {
-    yt.onload = () => { setTimeout(() => setVol(vol), 600); setTimeout(() => setVol(vol), 2000); };
+  if (item.kind === 'youtube' && !ytDirect) {
+    // Reproductor embebido de YouTube: puede mostrar anuncios de YouTube.
+    yt.onload = () => {
+      try { yt.contentWindow.postMessage(JSON.stringify({ event: 'listening', id: 1 }), '*'); } catch (e) {}
+      setTimeout(() => setVol(vol), 600); setTimeout(() => setVol(vol), 2000);
+    };
     yt.src = 'https://www.youtube.com/embed/' + encodeURIComponent(item.id) +
       '?autoplay=1&controls=0&disablekb=1&modestbranding=1&rel=0&iv_load_policy=3&playsinline=1&enablejsapi=1&start=' + start;
     yt.style.display = 'block'; vid.style.display = 'none'; idle.style.display = 'none';
   } else {
-    vid.src = item.id;
+    // URL directa resuelta por el servidor (yt-dlp): sin reproductor de YouTube, sin anuncios.
+    const src = item.streamUrl || item.id;
+    vid.src = src;
     vid.onloadedmetadata = () => { if (start > 0) vid.currentTime = start; vid.play().catch(() => {}); };
     vid.onerror = () => showIdle('ERROR DE VIDEO');
     vid.style.display = 'block'; yt.style.display = 'none'; idle.style.display = 'none';
@@ -81,7 +88,7 @@ function apply(d) {
   key = k;
 
   if (d.status === 'paused' && d.item && cur === d.item.id) {
-    if (kind === 'youtube') ytCmd('pauseVideo'); else vid.pause();
+    if (kind === 'youtube' && !ytDirect) ytCmd('pauseVideo'); else vid.pause();
     return;
   }
   reset();
@@ -94,6 +101,7 @@ window.addEventListener('message', (e) => {
   let d = e.data;
   if (typeof d === 'string') { try { d = JSON.parse(d); } catch (_) { return; } }
   if (!d || typeof d !== 'object') return;
+  if (d.event === 'onError') { showIdle('ERROR YOUTUBE ' + d.info); return; }
   if (d.type === 'state') apply(d);
   else if (d.type === 'volume') setVol(d.value);
 });

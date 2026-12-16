@@ -32,11 +32,20 @@
   <div class="low"><span class="lamp"></span><div><b id="msg">SIN SEÑAL</b><small id="name"></small></div></div>
 </div>
 <video id="vid" playsinline preload="auto" autoplay></video>
+<iframe id="yt" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin"></iframe>
 
 <script>
-const idle = document.getElementById('idle'), vid = document.getElementById('vid');
-const msg = document.getElementById('msg'), nameEl = document.getElementById('name');
-let key = '', cur = null, vol = 0;
+const idle = document.getElementById('idle');
+const vid = document.getElementById('vid');
+const yt = document.getElementById('yt');
+const msg = document.getElementById('msg');
+const nameEl = document.getElementById('name');
+
+let key = '';
+let cur = null;
+let vol = 0;
+let defaultPlayerUrl = '';
+let fallbackTried = false;
 
 function setVol(v) {
   vol = Math.max(0, Math.min(100, Number(v) || 0));
@@ -47,40 +56,106 @@ function showIdle(text) {
   msg.textContent = text;
   idle.style.display = 'flex';
   vid.style.display = 'none';
+  yt.style.display = 'none';
+}
+
+function stopVideo() {
+  vid.onloadedmetadata = null;
+  vid.onerror = null;
+  try {
+    vid.pause();
+    vid.removeAttribute('src');
+    vid.load();
+  } catch (e) {}
+  vid.style.display = 'none';
+}
+
+function stopIframe() {
+  try { yt.src = 'about:blank'; } catch (e) {}
+  yt.style.display = 'none';
 }
 
 function reset() {
-  vid.onloadedmetadata = null;
-  vid.onerror = null;
-  try { vid.pause(); vid.removeAttribute('src'); vid.load(); } catch (e) {}
+  fallbackTried = false;
+  stopVideo();
+  stopIframe();
   cur = null;
 }
 
-function play(item, elapsed) {
-  cur = item.id;
-  const directUrl = (item.streamUrl && String(item.streamUrl).trim()) || (item.kind === 'url' ? String(item.id || '').trim() : '');
+function buildEmbedUrl(item, elapsed, customPlayerUrl) {
   const start = Math.max(0, Math.floor(Number(elapsed) || 0));
+  const base = (item && item.playerFallbackUrl) || customPlayerUrl || defaultPlayerUrl;
 
-  if (!directUrl) {
+  if (base && String(base).trim()) {
+    const cleanBase = String(base).trim();
+    const sep = cleanBase.includes('?') ? '&' : '?';
+    const params = new URLSearchParams();
+    if (item && item.id) params.set('v', String(item.id));
+    if (start > 0) params.set('t', String(start));
+    params.set('autoplay', '1');
+    return `${cleanBase}${sep}${params.toString()}`;
+  }
+
+  if (item && item.kind === 'youtube' && item.id) {
+    const qs = new URLSearchParams({
+      autoplay: '1',
+      rel: '0',
+      modestbranding: '1'
+    });
+    if (start > 0) qs.set('start', String(start));
+    return `https://www.youtube.com/embed/${encodeURIComponent(String(item.id))}?${qs.toString()}`;
+  }
+
+  return '';
+}
+
+function playIframeFallback(item, elapsed, customPlayerUrl) {
+  if (fallbackTried) {
+    showIdle('SIN STREAM DIRECTO');
+    return;
+  }
+  fallbackTried = true;
+  stopVideo();
+
+  const embedUrl = buildEmbedUrl(item, elapsed, customPlayerUrl);
+  if (!embedUrl) {
     showIdle('SIN STREAM DIRECTO');
     return;
   }
 
+  idle.style.display = 'none';
+  yt.style.display = 'block';
+  yt.src = embedUrl;
+}
+
+function play(item, elapsed, customPlayerUrl) {
+  cur = item.id;
+  const directUrl =
+    (item.streamUrl && String(item.streamUrl).trim()) ||
+    (item.kind === 'url' ? String(item.id || '').trim() : '');
+  const start = Math.max(0, Math.floor(Number(elapsed) || 0));
+
+  stopIframe();
+
+  if (!directUrl) {
+    playIframeFallback(item, start, customPlayerUrl);
+    return;
+  }
+
   vid.onloadedmetadata = () => {
-    if (start > 0 && isFinite(vid.duration) && start < vid.duration) {
-      try { vid.currentTime = start; } catch (e) {}
-    } else if (start > 0) {
+    if (start > 0) {
       try { vid.currentTime = start; } catch (e) {}
     }
     const p = vid.play();
     if (p && typeof p.catch === 'function') {
-      p.catch(() => {});
+      p.catch(() => {
+        playIframeFallback(item, start, customPlayerUrl);
+      });
     }
   };
 
   vid.onerror = () => {
-    const code = vid.error ? vid.error.code : 0;
-    showIdle('FALLO STREAM (' + code + ')');
+    playIframeFallback(item, start, customPlayerUrl);
   };
 
   vid.src = directUrl;
@@ -91,6 +166,9 @@ function play(item, elapsed) {
 }
 
 function apply(d) {
+  if (typeof d.playerUrl === 'string' && d.playerUrl.trim()) {
+    defaultPlayerUrl = d.playerUrl.trim();
+  }
   nameEl.textContent = d.name || '';
   const streamTag = d.item && d.item.streamUrl ? encodeURIComponent(String(d.item.streamUrl).slice(-24)) : '0';
   const k = (d.rev || 0) + '|' + (d.item ? d.item.id : '') + '|' + streamTag + '|' + d.status;
@@ -98,14 +176,14 @@ function apply(d) {
   key = k;
 
   if (d.status === 'paused' && d.item && cur === d.item.id) {
-    vid.pause();
+    try { vid.pause(); } catch (e) {}
     return;
   }
 
   reset();
   if (!d.item || d.status === 'stopped') return showIdle('SIN SEÑAL');
   if (d.status === 'paused') return showIdle('EN PAUSA');
-  play(d.item, d.elapsed);
+  play(d.item, d.elapsed, d.playerUrl);
 }
 
 window.addEventListener('message', (e) => {

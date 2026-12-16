@@ -86,7 +86,8 @@ function buildEmbedUrl(item, elapsed, customPlayerUrl) {
   const start = Math.max(0, Math.floor(Number(elapsed) || 0));
   const base = (item && item.playerFallbackUrl) || customPlayerUrl || defaultPlayerUrl;
 
-  if (base && String(base).trim()) {
+  // Si hay un player externo distinto a este mismo archivo, se le pasan parámetros
+  if (base && String(base).trim() && !String(base).includes('player.html')) {
     const cleanBase = String(base).trim();
     const sep = cleanBase.includes('?') ? '&' : '?';
     const params = new URLSearchParams();
@@ -96,7 +97,7 @@ function buildEmbedUrl(item, elapsed, customPlayerUrl) {
     return `${cleanBase}${sep}${params.toString()}`;
   }
 
-  if (item && item.kind === 'youtube' && item.id) {
+  if (item && item.id && /^[A-Za-z0-9_-]{6,20}$/.test(String(item.id))) {
     const qs = new URLSearchParams({
       autoplay: '1',
       rel: '0',
@@ -185,6 +186,22 @@ function apply(d) {
   if (d.status === 'paused') return showIdle('EN PAUSA');
   play(d.item, d.elapsed, d.playerUrl);
 }
+
+// Soporte si se abre este player.html directamente con ?v=VIDEO_ID
+(function initFromQuery() {
+  const sp = new URLSearchParams(window.location.search);
+  const qv = sp.get('v');
+  const qt = Number(sp.get('t') || 0);
+  if (qv) {
+    apply({
+      rev: 1,
+      status: 'playing',
+      name: '',
+      elapsed: qt,
+      item: { kind: 'youtube', id: qv }
+    });
+  }
+})();
 
 window.addEventListener('message', (e) => {
   let d = e.data;
